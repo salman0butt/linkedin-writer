@@ -4,7 +4,6 @@ import {
   type BaseMessage,
 } from "@langchain/core/messages";
 import { createWriterGraph, type ModelInvoker } from "./graph";
-import { model as defaultModel } from "./model";
 import type { ProgressReporter, WriterOptions } from "./writer-types";
 
 export class EmptyModelOutputError extends Error {
@@ -46,12 +45,22 @@ function requireText(message: BaseMessage): string {
   return text;
 }
 
+async function resolveModel(model?: ModelInvoker): Promise<ModelInvoker> {
+  if (model) return model;
+  const { model: defaultModel } = await import("./model");
+  return defaultModel as unknown as ModelInvoker;
+}
+
 export function createWriterService(
-  model: ModelInvoker = defaultModel as unknown as ModelInvoker,
+  model?: ModelInvoker,
 ): WriterService {
   return {
     async generatePost(options, onProgress = () => undefined) {
-      const result = await createWriterGraph(options, { model, onProgress })
+      const activeModel = await resolveModel(model);
+      const result = await createWriterGraph(options, {
+        model: activeModel,
+        onProgress,
+      })
         .compile()
         .invoke({ messages: [], revisions: 0 });
       const finalMessage = [...result.messages]
@@ -62,8 +71,9 @@ export function createWriterService(
     },
 
     async revisePost(post, feedback, onProgress = () => undefined) {
+      const activeModel = await resolveModel(model);
       onProgress({ type: "manual-revision" });
-      const response = await model.invoke([
+      const response = await activeModel.invoke([
         new SystemMessage(
           "Revise the supplied LinkedIn post using every feedback item. " +
             "Preserve useful details and output only the revised post text.",

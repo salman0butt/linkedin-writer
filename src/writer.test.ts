@@ -23,6 +23,21 @@ const options: WriterOptions = {
 };
 
 describe("writer service", () => {
+  test("constructs the default service without requiring an API key", () => {
+    const result = Bun.spawnSync({
+      cmd: [
+        "bun",
+        "-e",
+        'import { createWriterService } from "./src/writer.ts"; createWriterService();',
+      ],
+      cwd: `${import.meta.dir}/..`,
+      env: { ...process.env, GROQ_API_KEY: "" },
+      stderr: "pipe",
+    });
+
+    expect(result.exitCode).toBe(0);
+  });
+
   test("generatePost returns trimmed final AI text", async () => {
     const service = createWriterService(new SequenceModel(["  Final post  "]));
     expect(await service.generatePost(options)).toBe("Final post");

@@ -1,25 +1,16 @@
-import { createWriterGraph } from "./src/graph";
+import { runCli } from "./src/cli";
+import { createClackTerminalUI } from "./src/clack-ui";
+import { createWriterService } from "./src/writer";
 
 async function main() {
-    const app = createWriterGraph({
-        topic: "SLMs",
-        audience: "beginner devs (0–2 years)",
-        tone: "conversational",
-        revisionPasses: 3,
-    }).compile();
-
-    const result = await app.invoke({
-        messages: [],
-        revisions: 0,
-    });
-
-    const lastMessage = result && result.messages && result.messages.length > 0
-        ? result.messages[result.messages.length - 1]
-        : undefined;
-
-    console.log("Generated Post:", lastMessage?.content ?? "No generated post available");
+  process.exitCode = await runCli({
+    ui: createClackTerminalUI(),
+    writer: createWriterService(),
+    hasApiKey: Boolean(process.env.GROQ_API_KEY),
+  });
 }
 
-main().catch((error) => {
-    console.error("Error during execution:", error);
+main().catch(() => {
+  console.error("Unexpected terminal writer failure.");
+  process.exitCode = 1;
 });

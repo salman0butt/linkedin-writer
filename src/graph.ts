@@ -5,7 +5,6 @@ import {
   type BaseMessage,
 } from "@langchain/core/messages";
 import { END, START, StateGraph } from "@langchain/langgraph";
-import { model as defaultModel } from "./model";
 import { State } from "./state";
 import type { ProgressReporter, WriterOptions } from "./writer-types";
 
@@ -55,8 +54,16 @@ export function createWriterGraph(
   options: WriterOptions,
   dependencies: GraphDependencies = {},
 ) {
-  const model = dependencies.model ?? (defaultModel as unknown as ModelInvoker);
   const report = dependencies.onProgress ?? (() => undefined);
+  let defaultModel: Promise<ModelInvoker> | undefined;
+
+  function resolveModel(): Promise<ModelInvoker> {
+    if (dependencies.model) return Promise.resolve(dependencies.model);
+    defaultModel ??= import("./model").then(
+      ({ model }) => model as unknown as ModelInvoker,
+    );
+    return defaultModel;
+  }
 
   async function writer(state: typeof State.State) {
     const revisions = state.revisions ?? 0;
@@ -75,7 +82,7 @@ export function createWriterGraph(
       );
     }
 
-    const response = await model.invoke(messages);
+    const response = await (await resolveModel()).invoke(messages);
     return { messages: [response] };
   }
 
@@ -83,7 +90,7 @@ export function createWriterGraph(
     const pass = (state.revisions ?? 0) + 1;
     report({ type: "critiquing", pass });
     const draft = latestMessage<AIMessage>(state.messages, "ai");
-    const response = await model.invoke([
+    const response = await (await resolveModel()).invoke([
       new SystemMessage(CRITIQUE_PROMPT),
       draft,
     ]);
