@@ -1,7 +1,7 @@
 import { END, START, StateGraph } from "@langchain/langgraph";
 import { State } from "./state";
 import { model } from "./model";
-import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
 
 async function writer(state: typeof State.State) {
     const SYSTEM_PROMPT = `You are a LinkedIn writing assistant for beginner devs (0–2 years).
@@ -41,9 +41,12 @@ async function critique(state: typeof State.State) {
     Then list ONLY bullet-point FIXES (edit instructions). Do NOT include any rewritten sentences or paragraphs. Do NOT write the post.
 
     Return only the fixes.`;
+
+    const lastAiMessage = [...state.messages].reverse().find((msg) => msg.getType() === "ai");
       const response = await model.invoke([
         new SystemMessage(SYSTEM_PROMPT),
-    ]);
+        lastAiMessage as AIMessage
+      ]);
 
     return { messages: [new HumanMessage(response.content)], revisions: state.revisions ? state.revisions + 1 : 1 };
 
@@ -57,13 +60,12 @@ function shouldContinue(state: typeof State.State) {
    return 'critique';
 }
 
-const graph = new StateGraph(State)
+export const graph = new StateGraph(State)
     .addNode("writer", writer)
     .addNode("critique", critique)
     .addEdge(START, 'writer')
-    .addEdge('writer', 'critique')
+    .addEdge('critique', 'writer')
     .addConditionalEdges('writer', shouldContinue, {
-        END: END,
+        [END]: END,
         critique: 'critique'
-    })
-    .compile();
+    });
