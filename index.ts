@@ -1,11 +1,16 @@
-import { HumanMessage } from '@langchain/core/messages';
-import { graph } from './src/graph'
+import { createWriterGraph } from "./src/graph";
 
 async function main() {
-    const app = graph.compile();
+    const app = createWriterGraph({
+        topic: "SLMs",
+        audience: "beginner devs (0–2 years)",
+        tone: "conversational",
+        revisionPasses: 3,
+    }).compile();
 
     const result = await app.invoke({
-        messages: [new HumanMessage("write me a linkeind post for SLMs")],
+        messages: [],
+        revisions: 0,
     });
 
     const lastMessage = result && result.messages && result.messages.length > 0

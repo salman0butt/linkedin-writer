@@ -1,71 +1,110 @@
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  type BaseMessage,
+} from "@langchain/core/messages";
 import { END, START, StateGraph } from "@langchain/langgraph";
+import { model as defaultModel } from "./model";
 import { State } from "./state";
-import { model } from "./model";
-import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
+import type { ProgressReporter, WriterOptions } from "./writer-types";
 
-async function writer(state: typeof State.State) {
-    const SYSTEM_PROMPT = `You are a LinkedIn writing assistant for beginner devs (0–2 years).
-    Goal: helpful, human, buzzword-free posts.
+export interface ModelInvoker {
+  invoke(messages: BaseMessage[]): Promise<BaseMessage>;
+}
 
-    Style & format:
-    - Conversational, authentic, short lines, whitespace friendly.
-    - 160–220 words. Max 2 relevant emojis.
-    - Hook in the first 2 lines. Give 1–2 concrete examples. Clear takeaway.
-    - Explain any jargon with a quick analogy or simple example.
-    - Avoid controversy. Include a simple CTA to follow for more.
+export interface GraphDependencies {
+  model?: ModelInvoker;
+  onProgress?: ProgressReporter;
+}
 
-    Behavior:
-    - If the latest human message contains critique or says “Revise now”, treat it as an explicit order to revise the previous draft. Apply all requested changes.
-    - Do NOT ask questions or seek confirmation. Output only the post text (no preamble).
-`;
+function latestMessage<T extends BaseMessage>(
+  messages: BaseMessage[],
+  type: "ai" | "human",
+): T {
+  const message = [...messages].reverse().find((item) => item.getType() === type);
+  if (!message) {
+    throw new Error(`Graph state does not contain a ${type} message.`);
+  }
+  return message as T;
+}
 
-    const response = await model.invoke([new SystemMessage(SYSTEM_PROMPT), ...state.messages]);
+function writerPrompt(options: WriterOptions): string {
+  return `You are a LinkedIn writing assistant.
+Write for this audience: ${options.audience}.
+Use a ${options.tone} tone.
 
+Style and format:
+- Conversational, authentic, short lines, and whitespace-friendly.
+- 160–220 words and no more than 2 relevant emojis.
+- Hook in the first 2 lines and give 1–2 concrete examples.
+- Explain jargon with a short analogy or simple example.
+- End with a clear takeaway and a simple CTA to follow for more.
+- Avoid buzzwords and controversy.
+
+When a critique is supplied, revise the latest draft by applying every requested fix.
+Output only the post text.`;
+}
+
+const CRITIQUE_PROMPT = `You critique a LinkedIn post before its next revision.
+Check the hook, beginner-friendly clarity, concrete examples, skimmability, CTA,
+160–220 word length, authentic tone, maximum 2 emojis, and absence of buzzwords.
+Return only concise bullet-point edit instructions. Do not rewrite the post.`;
+
+export function createWriterGraph(
+  options: WriterOptions,
+  dependencies: GraphDependencies = {},
+) {
+  const model = dependencies.model ?? (defaultModel as unknown as ModelInvoker);
+  const report = dependencies.onProgress ?? (() => undefined);
+
+  async function writer(state: typeof State.State) {
+    const revisions = state.revisions ?? 0;
+    const messages: BaseMessage[] = [new SystemMessage(writerPrompt(options))];
+
+    if (revisions === 0) {
+      report({ type: "drafting" });
+      messages.push(
+        new HumanMessage(`Write a LinkedIn post about: ${options.topic}`),
+      );
+    } else {
+      report({ type: "revising", pass: revisions });
+      messages.push(
+        latestMessage<AIMessage>(state.messages, "ai"),
+        latestMessage<HumanMessage>(state.messages, "human"),
+      );
+    }
+
+    const response = await model.invoke(messages);
     return { messages: [response] };
-}
+  }
 
-async function critique(state: typeof State.State) {
-    const SYSTEM_PROMPT = `You are a LinkedIn post critique. Your task is to give feedback on the previously generated post by the writer agent.
+  async function critique(state: typeof State.State) {
+    const pass = (state.revisions ?? 0) + 1;
+    report({ type: "critiquing", pass });
+    const draft = latestMessage<AIMessage>(state.messages, "ai");
+    const response = await model.invoke([
+      new SystemMessage(CRITIQUE_PROMPT),
+      draft,
+    ]);
 
-    Check against:
-    1) Strong hook in 1–2 lines
-    2) Beginner-friendly clarity; explain jargon with analogy/example
-    3) Specific insights and concrete examples (not generic advice)
-    4) Skimmable formatting (short lines, whitespace)
-    5) Clear CTA to follow for more
-    6) 160–220 words, no emojis, authentic tone, no buzzwords, no controversy
+    return {
+      messages: [new HumanMessage(response.content)],
+      revisions: pass,
+    };
+  }
 
-    Output format (no scores, no questions, no meta):
-    Start with exactly:
-    "Revise now. Apply ALL changes below. Output only the revised post text."
-    Then list ONLY bullet-point FIXES (edit instructions). Do NOT include any rewritten sentences or paragraphs. Do NOT write the post.
+  function shouldContinue(state: typeof State.State) {
+    return (state.revisions ?? 0) >= options.revisionPasses ? END : "critique";
+  }
 
-    Return only the fixes.`;
-
-    const lastAiMessage = [...state.messages].reverse().find((msg) => msg.getType() === "ai");
-      const response = await model.invoke([
-        new SystemMessage(SYSTEM_PROMPT),
-        lastAiMessage as AIMessage
-      ]);
-
-    return { messages: [new HumanMessage(response.content)], revisions: state.revisions ? state.revisions + 1 : 1 };
-
-}
-
-function shouldContinue(state: typeof State.State) {
-   if(state.revisions && state.revisions > 5) {
-    return END;
-   }
-
-   return 'critique';
-}
-
-export const graph = new StateGraph(State)
+  return new StateGraph(State)
     .addNode("writer", writer)
     .addNode("critique", critique)
-    .addEdge(START, 'writer')
-    .addEdge('critique', 'writer')
-    .addConditionalEdges('writer', shouldContinue, {
-        [END]: END,
-        critique: 'critique'
+    .addEdge(START, "writer")
+    .addEdge("critique", "writer")
+    .addConditionalEdges("writer", shouldContinue, {
+      [END]: END,
+      critique: "critique",
     });
+}
