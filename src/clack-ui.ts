@@ -91,8 +91,12 @@ export function createClackTerminalUI(): TerminalUI {
     updateProgress(message) {
       activeSpinner?.message(message);
     },
-    stopProgress(message, _success) {
-      activeSpinner?.stop(message);
+    stopProgress(message, success) {
+      if (success) {
+        activeSpinner?.stop(message);
+      } else {
+        activeSpinner?.error(message);
+      }
       activeSpinner = undefined;
     },
     showPost(post) {
